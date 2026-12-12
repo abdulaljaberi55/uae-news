@@ -1,0 +1,20 @@
+name: Scheduled Task
+
+on:
+  schedule:
+    # يعمل تلقائياً كل 3 ساعات (بتوقيت UTC، أي الساعة 4، 7، 10، 1... بتوقيت الإمارات)
+    - cron: '0 */3 * * *'
+  # يتيح لك تشغيل الكود يدوياً في أي وقت للتجربة
+  workflow_dispatch:
+
+jobs:
+  run-job:
+    runs-on: ubuntu-latest
+    steps:
+      - name: سحب ملفات المستودع
+        uses: actions/checkout@v4
+
+      - name: تنفيذ الأمر المطلوب
+        run: |
+          echo "تم تشغيل الجدولة بنجاح (كل 3 ساعات)!"
+          # ضع هنا أمر تشغيل السكربت الخاص بك، مثلاً: python script.py
