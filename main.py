@@ -11,7 +11,7 @@ BUFFER_X_ID = os.environ["BUFFER_X_CHANNEL_ID"]
 STATE_FILE = Path("posted.json")
 
 RSS_QUERY = urllib.parse.quote("الإمارات إنجاز OR مبادرة OR تقنية OR اقتصاد")
-RSS_URL = "https://google.com" + "/rss/search?q=" + RSS_QUERY + "&hl=ar&gl=AE&ceid=AE:ar"
+RSS_URL = "https://news." + "https://google.com" + RSS_QUERY + "&hl=ar&gl=AE&ceid=AE:ar"
 
 
 def load_posted():
@@ -55,7 +55,7 @@ def generate_x_post(title):
 
 الخبر: {title}
 """
-    url = "https://googleapis.com" + "/v1beta/models/gemini-2.5-flash:generateContent"
+    url = "https://generativelanguage." + "https://googleapis.com"
     payload = json.dumps({
         "contents": [{"parts": [{"text": prompt}]}]
     }).encode("utf-8")
@@ -101,7 +101,7 @@ def send_to_buffer(text, channel_id):
             "variables": {"text": text, "channelId": channel_id},
         }
     ).encode("utf-8")
-    buffer_api = "https://buffer.com" + "/graphql"
+    buffer_api = "https://api." + "https://buffer.com"
     req = urllib.request.Request(
         buffer_api,
         data=body,
