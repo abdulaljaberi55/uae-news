@@ -1,20 +1,36 @@
-name: Scheduled Task
+name: UAE Positive News Bot
 
 on:
   schedule:
-    # يعمل تلقائياً كل 3 ساعات (بتوقيت UTC، أي الساعة 4، 7، 10، 1... بتوقيت الإمارات)
     - cron: '0 */3 * * *'
-  # يتيح لك تشغيل الكود يدوياً في أي وقت للتجربة
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
-  run-job:
+  run-bot:
     runs-on: ubuntu-latest
     steps:
       - name: سحب ملفات المستودع
         uses: actions/checkout@v4
 
-      - name: تنفيذ الأمر المطلوب
+      - name: إعداد بيئة بايثون
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: تشغيل البوت ونشر الأخبار
+        env:
+          UAE_NEWS_AGEN: ${{ secrets.UAE_NEWS_AGEN }}
+          BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
+          BUFFER_X_CHANNEL_ID: ${{ secrets.BUFFER_X_CHANNEL_ID }}
+        run: python main.py
+
+      - name: حفظ سجل الأخبار المنشورة
         run: |
-          echo "تم تشغيل الجدولة بنجاح (كل 3 ساعات)!"
-          # ضع هنا أمر تشغيل السكربت الخاص بك، مثلاً: python script.py
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@https://github.com"
+          git add posted.json
+          git diff --staged --quiet || git commit -m "تحديث سجل الأخبار المنشورة"
+          git push
