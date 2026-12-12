@@ -25,7 +25,15 @@ jobs:
           UAE_NEWS_AGEN: ${{ secrets.UAE_NEWS_AGEN }}
           BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
           BUFFER_X_CHANNEL_ID: ${{ secrets.BUFFER_X_CHANNEL_ID }}
-        run: python main.py
+        run: |
+          ls -la
+          PY_FILE=$(find . -maxdepth 3 -iname "*main*.py" | head -n 1)
+          if [ -z "$PY_FILE" ]; then
+            echo "لم يتم العثور على أي ملف بايثون في المستودع"
+            exit 1
+          fi
+          echo "جاري تشغيل الملف: $PY_FILE"
+          python "$PY_FILE"
 
       - name: حفظ سجل الأخبار المنشورة
         run: |
