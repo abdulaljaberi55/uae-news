@@ -94,7 +94,7 @@ def generate_x_post(title):
 
 def send_to_buffer(text, channel_id):
     mutation = """
-    mutation CreatePost($text: String!, $channelId: ID!) {
+    mutation CreatePost($text: String!, $channelId: ChannelId!) {
       createPost(input: {
         text: $text
         channelId: $channelId
