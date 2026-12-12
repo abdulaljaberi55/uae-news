@@ -44,41 +44,6 @@ def fetch_news():
             items.append((title, link))
     return items
 
-def get_available_model():
-    models_url = urllib.parse.urlunparse((
-        "https",
-        ".".join(["generativelanguage", "googleapis", "com"]),
-        "/v1beta/models",
-        "",
-        "",
-        ""
-    ))
-    req = urllib.request.Request(models_url, headers={"x-goog-api-key": GEMINI_KEY})
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        raise RuntimeError(f"خطأ في مفتاح Gemini: {e.read().decode('utf-8')}")
-
-    available = [
-        m.get("name", "")
-        for m in data.get("models", [])
-        if "generateContent" in m.get("supportedGenerationMethods", [])
-    ]
-    preferred = [
-        "models/gemini-2.5-flash",
-        "models/gemini-2.0-flash",
-        "models/gemini-2.0-flash-lite",
-        "models/gemini-1.5-flash",
-    ]
-    for p in preferred:
-        if p in available:
-            return p
-    for name in available:
-        if "flash" in name and "audio" not in name and "image" not in name and "tts" not in name:
-            return name
-    return available[0]
-
 def generate_x_post(title):
     prompt = f"""
 أنت كاتب محتوى محترف متخصص في أخبار الإمارات الإيجابية لمنصة إكس (X).
@@ -94,7 +59,7 @@ def generate_x_post(title):
 
 الخبر: {title}
 """
-    model_name = get_available_model()
+    model_name = "models/gemini-3.5-flash-lite"
     print(f"النموذج المستخدم: {model_name}")
     url = urllib.parse.urlunparse((
         "https",
