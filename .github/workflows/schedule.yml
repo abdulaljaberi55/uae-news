@@ -25,12 +25,17 @@ jobs:
           UAE_NEWS_AGEN: ${{ secrets.UAE_NEWS_AGEN }}
           BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
           BUFFER_X_CHANNEL_ID: ${{ secrets.BUFFER_X_CHANNEL_ID }}
-        run: python main.py
+        run: |
+          echo "الملفات الموجودة حالياً هي:"
+          ls -la
+          TARGET_FILE=$(find . -maxdepth 3 -type f -iname "*main*.py*" | head -n 1)
+          echo "تم العثور على الملف: [$TARGET_FILE]"
+          python "$TARGET_FILE"
 
       - name: حفظ سجل الأخبار المنشورة
         run: |
           git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@https://github.com"
+          git config user.email "41898282+github-actions[bot]@https://github.com"
           git add posted.json
           git diff --staged --quiet || git commit -m "تحديث سجل الأخبار المنشورة"
           git push
