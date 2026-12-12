@@ -43,6 +43,25 @@ def fetch_news():
             items.append((title, link))
     return items
 
+def get_available_model():
+    models_url = urllib.parse.urlunparse((
+        "https",
+        ".".join(["generativelanguage", "googleapis", "com"]),
+        "/v1beta/models",
+        "",
+        "",
+        ""
+    ))
+    req = urllib.request.Request(models_url, headers={"x-goog-api-key": GEMINI_KEY})
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    for m in data.get("models", []):
+        methods = m.get("supportedGenerationMethods", [])
+        name = m.get("name", "")
+        if "generateContent" in methods and ("flash" in name or "gemma" in name):
+            return name
+    return "models/gemini-2.0-flash"
+
 def generate_x_post(title):
     prompt = f"""
 أنت كاتب محتوى محترف متخصص في أخبار الإمارات الإيجابية لمنصة إكس (X).
@@ -58,10 +77,11 @@ def generate_x_post(title):
 
 الخبر: {title}
 """
+    model_name = get_available_model()
     url = urllib.parse.urlunparse((
         "https",
         ".".join(["generativelanguage", "googleapis", "com"]),
-        "/v1beta/models/gemini-2.5-flash:generateContent",
+        f"/v1beta/{model_name}:generateContent",
         "",
         "",
         ""
