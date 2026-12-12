@@ -1,6 +1,10 @@
 import json
 import os
+import re
+import html
 from pathlib import Path
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import xml.etree.ElementTree as ET
 import urllib.parse
 import urllib.request
@@ -11,7 +15,8 @@ BUFFER_KEY = os.environ["BUFFER_API_KEY"].strip()
 BUFFER_X_ID = os.environ["BUFFER_X_CHANNEL_ID"].strip()
 STATE_FILE = Path("posted.json")
 
-RSS_QUERY = urllib.parse.quote("الإمارات إنجاز OR مبادرة OR تقنية OR اقتصاد")
+# إضافة when:1d لضمان جلب الأخبار الحديثة خلال آخر 24 ساعة فقط
+RSS_QUERY = urllib.parse.quote("(الإمارات إنجاز OR مبادرة OR تقنية OR اقتصاد) when:1d")
 RSS_URL = urllib.parse.urlunparse((
     "https",
     ".".join(["news", "google", "com"]),
@@ -32,23 +37,47 @@ def save_posted(links):
         encoding="utf-8",
     )
 
+def clean_html(raw_html):
+    text = html.unescape(raw_html or "")
+    text = re.sub(r"<[^>]+>", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
 def fetch_news():
     req = urllib.request.Request(RSS_URL, headers={"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(req, timeout=20) as resp:
         root = ET.fromstring(resp.read())
+
     items = []
-    for item in root.findall("./channel/item")[:10]:
+    now = datetime.now(timezone.utc)
+
+    for item in root.findall("./channel/item")[:15]:
         title = (item.findtext("title") or "").strip()
         link = (item.findtext("link") or "").strip()
-        if title and link:
-            items.append((title, link))
-    return items
+        summary = clean_html(item.findtext("description") or "")
+        pub_date_str = (item.findtext("pubDate") or "").strip()
 
-def generate_x_post(title):
+        pub_dt = datetime.min.replace(tzinfo=timezone.utc)
+        if pub_date_str:
+            try:
+                pub_dt = parsedate_to_datetime(pub_date_str)
+                # تجاهل أي خبر مرّ على نشره أكثر من 24 ساعة
+                if (now - pub_dt).total_seconds() > 86400:
+                    continue
+            except Exception:
+                pass
+
+        if title and link:
+            items.append((pub_dt, title, summary, link))
+
+    # ترتيب الأخبار من الأحدث إلى الأقدم
+    items.sort(key=lambda x: x[0], reverse=True)
+    return [(title, summary, link) for _, title, summary, link in items]
+
+def generate_x_post(title, summary):
     prompt = f"""
 أنت كاتب محتوى محترف متخصص في أخبار الإمارات الإيجابية لمنصة إكس (X).
 إذا كان الخبر سلبياً (حادث، جريمة، وفاة، أزمة)، أرجع الكلمة SKIP فقط دون أي نص آخر.
-إذا كان إيجابياً، اكتب تغريدة عربية جذابة ومختصرة (أقل من 240 حرفاً) بدون روابط خارجية، وبنفس أسلوب الأمثلة المرفقة:
+إذا كان إيجابياً، اعتمد على عنوان الخبر وملخصه المرفقين لصياغة تغريدة عربية جذابة وغنية بالمعلومة (أقل من 240 حرفاً) بدون روابط خارجية، وبنفس أسلوب الأمثلة المرفقة:
 
 أمثلة على الأسلوب المطلوب:
 1. "إنجاز إماراتي جديد يرسخ مكانة الدولة في صدارة الابتكار العالمي.. خطوة ملهمة نحو المستقبل. #الإمارات"
@@ -57,10 +86,10 @@ def generate_x_post(title):
 4. "تطور تقني متسارع يعزز جودة الحياة ويجعل من مدننا وجهة أولى للمبدعين ورواد الأعمال. #تقنية"
 5. "كل مبادرة جديدة هي رسالة أمل وعمل دؤوب نحو الريادة والتميز في شتى القطاعات. #إنجاز"
 
-الخبر: {title}
+عنوان الخبر: {title}
+ملخص الخبر: {summary}
 """
     model_name = "models/gemini-3.5-flash-lite"
-    print(f"النموذج المستخدم: {model_name}")
     url = urllib.parse.urlunparse((
         "https",
         ".".join(["generativelanguage", "googleapis", "com"]),
@@ -146,16 +175,16 @@ def send_to_buffer(text, channel_id):
 
 def main():
     posted = load_posted()
-    for title, link in fetch_news():
+    for title, summary, link in fetch_news():
         if link in posted:
             continue
-        tweet = generate_x_post(title)
+        tweet = generate_x_post(title, summary)
         posted.add(link)
         save_posted(posted)
         if not tweet:
             continue
         send_to_buffer(tweet[:275], BUFFER_X_ID)
-        print("تم إرسال التغريدة بنجاح إلى Buffer!")
+        print(f"تم إرسال تغريدة لخبر حديث بنجاح: {title}")
         break
 
 if __name__ == "__main__":
