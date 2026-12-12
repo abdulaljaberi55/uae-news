@@ -4,10 +4,11 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 import urllib.parse
 import urllib.request
+import urllib.error
 
-GEMINI_KEY = os.environ["UAE_NEWS_AGEN"]
-BUFFER_KEY = os.environ["BUFFER_API_KEY"]
-BUFFER_X_ID = os.environ["BUFFER_X_CHANNEL_ID"]
+GEMINI_KEY = os.environ["UAE_NEWS_AGEN"].strip()
+BUFFER_KEY = os.environ["BUFFER_API_KEY"].strip()
+BUFFER_X_ID = os.environ["BUFFER_X_CHANNEL_ID"].strip()
 STATE_FILE = Path("posted.json")
 
 RSS_QUERY = urllib.parse.quote("الإمارات إنجاز OR مبادرة OR تقنية OR اقتصاد")
@@ -53,14 +54,30 @@ def get_available_model():
         ""
     ))
     req = urllib.request.Request(models_url, headers={"x-goog-api-key": GEMINI_KEY})
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    for m in data.get("models", []):
-        methods = m.get("supportedGenerationMethods", [])
-        name = m.get("name", "")
-        if "generateContent" in methods and ("flash" in name or "gemma" in name):
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"خطأ في مفتاح Gemini: {e.read().decode('utf-8')}")
+
+    available = [
+        m.get("name", "")
+        for m in data.get("models", [])
+        if "generateContent" in m.get("supportedGenerationMethods", [])
+    ]
+    preferred = [
+        "models/gemini-2.5-flash",
+        "models/gemini-2.0-flash",
+        "models/gemini-2.0-flash-lite",
+        "models/gemini-1.5-flash",
+    ]
+    for p in preferred:
+        if p in available:
+            return p
+    for name in available:
+        if "flash" in name and "audio" not in name and "image" not in name and "tts" not in name:
             return name
-    return "models/gemini-2.0-flash"
+    return available[0]
 
 def generate_x_post(title):
     prompt = f"""
@@ -78,6 +95,7 @@ def generate_x_post(title):
 الخبر: {title}
 """
     model_name = get_available_model()
+    print(f"النموذج المستخدم: {model_name}")
     url = urllib.parse.urlunparse((
         "https",
         ".".join(["generativelanguage", "googleapis", "com"]),
@@ -98,8 +116,11 @@ def generate_x_post(title):
             "x-goog-api-key": GEMINI_KEY,
         },
     )
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"تفاصيل خطأ Gemini API: {e.read().decode('utf-8')}")
 
     text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
     if text.upper() == "SKIP" or not text:
@@ -146,8 +167,12 @@ def send_to_buffer(text, channel_id):
             "Authorization": f"Bearer {BUFFER_KEY}",
         },
     )
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        result = json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            result = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"تفاصيل خطأ Buffer API: {e.read().decode('utf-8')}")
+
     if "errors" in result:
         raise RuntimeError(result["errors"])
     payload = result["data"]["createPost"]
@@ -165,6 +190,7 @@ def main():
         if not tweet:
             continue
         send_to_buffer(tweet[:275], BUFFER_X_ID)
+        print("تم إرسال التغريدة بنجاح إلى Buffer!")
         break
 
 if __name__ == "__main__":
