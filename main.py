@@ -18,7 +18,14 @@ BUFFER_X_ID = os.environ["BUFFER_X_CHANNEL_ID"].strip()
 STATE_FILE = Path("posted.json")
 
 RSS_QUERY = urllib.parse.quote("(الإمارات إنجاز OR مبادرة OR تقنية OR اقتصاد) when:1d")
-RSS_URL = f"https://google.com{RSS_QUERY}&hl=ar&gl=AE&ceid=AE:ar"
+RSS_URL = urllib.parse.urlunparse((
+    "https",
+    ".".join(["news", "google", "com"]),
+    "/rss/search",
+    "",
+    f"q={RSS_QUERY}&hl=ar&gl=AE&ceid=AE:ar",
+    ""
+))
 
 DEFAULT_EXAMPLES = [
     "إنجاز إماراتي جديد يرسخ مكانة الدولة في صدارة الابتكار العالمي.. خطوة ملهمة نحو المستقبل. #الإمارات",
@@ -30,7 +37,6 @@ DEFAULT_EXAMPLES = [
 
 
 def load_memory():
-    """تحميل الذاكرة الذكية: الروابط، العناوين السابقة لمنع التكرار، وأفضل التغريدات."""
     if STATE_FILE.exists():
         data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
         if isinstance(data, list):
@@ -44,7 +50,6 @@ def load_memory():
 
 
 def save_memory(memory):
-    """حفظ آخر 300 رابط، آخر 40 عنوان موضوع، وآخر 10 تغريدات ناجحة."""
     clean_memory = {
         "links": memory["links"][-300:],
         "topics": memory["topics"][-40:],
@@ -93,7 +98,6 @@ def fetch_news():
 
 
 def select_and_generate_tweet(candidates, recent_topics, recent_tweets):
-    """ترقية الذكاء: اختيار أقوى خبر غير مكرر الموضوع وصياغة تغريدة بأسلوب متطور."""
     examples_to_use = recent_tweets[-5:] if len(recent_tweets) >= 3 else DEFAULT_EXAMPLES
     examples_block = "\n".join(f'{i+1}. "{ex}"' for i, ex in enumerate(examples_to_use))
     topics_block = "\n".join(f"- {t}" for t in recent_topics[-25:]) or "لا يوجد مواضيع سابقة."
@@ -133,7 +137,14 @@ def select_and_generate_tweet(candidates, recent_topics, recent_tweets):
 }}
 """
     model_name = "models/gemini-3.5-flash-lite"
-    url = f"https://googleapis.com{model_name}:generateContent"
+    url = urllib.parse.urlunparse((
+        "https",
+        ".".join(["generativelanguage", "googleapis", "com"]),
+        f"/v1beta/{model_name}:generateContent",
+        "",
+        "",
+        ""
+    ))
     payload = json.dumps({
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"responseMimeType": "application/json"},
@@ -159,7 +170,6 @@ def select_and_generate_tweet(candidates, recent_topics, recent_tweets):
 
 
 def decode_google_news_url(google_url):
-    """فك تشفير رابط Google News للوصول لرابط الخبر الأصلي واستخراج صورته."""
     try:
         parsed = urllib.parse.urlparse(google_url)
         parts = parsed.path.split("/")
@@ -167,10 +177,15 @@ def decode_google_news_url(google_url):
             return google_url
         token = parts[parts.index("articles") + 1]
 
-        req = urllib.request.Request(
-            f"https://google.com{token}",
-            headers={"User-Agent": "Mozilla/5.0"},
-        )
+        article_page_url = urllib.parse.urlunparse((
+            "https",
+            ".".join(["news", "google", "com"]),
+            f"/rss/articles/{token}",
+            "",
+            "",
+            ""
+        ))
+        req = urllib.request.Request(article_page_url, headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req, timeout=15) as resp:
             page_html = resp.read().decode("utf-8", errors="ignore")
 
@@ -189,8 +204,16 @@ def decode_google_news_url(google_url):
         outer_req = json.dumps([[["Fbv4je", inner_req, None, "generic"]]])
         post_data = urllib.parse.urlencode({"f.req": outer_req}).encode("utf-8")
 
+        batch_url = urllib.parse.urlunparse((
+            "https",
+            ".".join(["news", "google", "com"]),
+            "/_/DotsSplashUi/data/batchexecute",
+            "",
+            "",
+            ""
+        ))
         batch_req = urllib.request.Request(
-            "https://google.com",
+            batch_url,
             data=post_data,
             headers={
                 "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
@@ -209,7 +232,6 @@ def decode_google_news_url(google_url):
 
 
 def extract_article_image(google_news_link):
-    """استخراج رابط الصورة الرئيسية (og:image) من صفحة الخبر."""
     try:
         real_url = decode_google_news_url(google_news_link)
         req = urllib.request.Request(
@@ -242,11 +264,21 @@ def extract_article_image(google_news_link):
     return None
 
 
+def get_buffer_graphql_url():
+    return urllib.parse.urlunparse((
+        "https",
+        ".".join(["api", "buffer", "com"]),
+        "/graphql",
+        "",
+        "",
+        ""
+    ))
+
+
 def get_buffer_org_id():
-    """جلب معرف المنظمة في Buffer تلقائياً."""
     query = "query { account { organizations { id } } }"
     req = urllib.request.Request(
-        "https://buffer.com",
+        get_buffer_graphql_url(),
         data=json.dumps({"query": query}).encode("utf-8"),
         headers={
             "Content-Type": "application/json",
@@ -256,13 +288,3 @@ def get_buffer_org_id():
     with urllib.request.urlopen(req, timeout=20) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     orgs = data.get("data", {}).get("account", {}).get("organizations", [])
-    return orgs[0]["id"] if orgs else None
-
-
-def upload_image_to_buffer(image_url):
-    """تنزيل الصورة ورفعها إلى خوادم Buffer للحصول على asset_id."""
-    try:
-        org_id = get_buffer_org_id()
-        if not org_id:
-            return None
-
