@@ -33,7 +33,6 @@ def load_memory():
     """تحميل الذاكرة الذكية: الروابط، العناوين السابقة لمنع التكرار، وأفضل التغريدات."""
     if STATE_FILE.exists():
         data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-        # توافق مع الملف القديم إذا كان مجرد قائمة روابط
         if isinstance(data, list):
             return {"links": data, "topics": [], "tweets": []}
         return {
@@ -263,3 +262,7 @@ def get_buffer_org_id():
 def upload_image_to_buffer(image_url):
     """تنزيل الصورة ورفعها إلى خوادم Buffer للحصول على asset_id."""
     try:
+        org_id = get_buffer_org_id()
+        if not org_id:
+            return None
+
