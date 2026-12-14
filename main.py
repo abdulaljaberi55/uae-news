@@ -1,46 +1,67 @@
+import base64
+import html
 import json
 import os
 import re
-import html
-from pathlib import Path
-from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
-import xml.etree.ElementTree as ET
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
-import urllib.error
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from pathlib import Path
 
 GEMINI_KEY = os.environ["UAE_NEWS_AGEN"].strip()
 BUFFER_KEY = os.environ["BUFFER_API_KEY"].strip()
 BUFFER_X_ID = os.environ["BUFFER_X_CHANNEL_ID"].strip()
 STATE_FILE = Path("posted.json")
 
-# إضافة when:1d لضمان جلب الأخبار الحديثة خلال آخر 24 ساعة فقط
 RSS_QUERY = urllib.parse.quote("(الإمارات إنجاز OR مبادرة OR تقنية OR اقتصاد) when:1d")
-RSS_URL = urllib.parse.urlunparse((
-    "https",
-    ".".join(["news", "google", "com"]),
-    "/rss/search",
-    "",
-    f"q={RSS_QUERY}&hl=ar&gl=AE&ceid=AE:ar",
-    ""
-))
+RSS_URL = f"https://google.com{RSS_QUERY}&hl=ar&gl=AE&ceid=AE:ar"
 
-def load_posted():
+DEFAULT_EXAMPLES = [
+    "إنجاز إماراتي جديد يرسخ مكانة الدولة في صدارة الابتكار العالمي.. خطوة ملهمة نحو المستقبل. #الإمارات",
+    "من أبوظبي إلى العالم، مشاريع الاستدامة تتحول إلى واقع ملموس يصنع الفارق للأجيال القادمة. #استدامة",
+    "رؤية طموحة واستثمار مستمر في العقول الشابة؛ هكذا تصنع الإمارات نموذجها التنموي الفريد. #دبي",
+    "تطور تقني متسارع يعزز جودة الحياة ويجعل من مدننا وجهة أولى للمبدعين ورواد الأعمال. #تقنية",
+    "كل مبادرة جديدة هي رسالة أمل وعمل دؤوب نحو الريادة والتميز في شتى القطاعات. #إنجاز",
+]
+
+
+def load_memory():
+    """تحميل الذاكرة الذكية: الروابط، العناوين السابقة لمنع التكرار، وأفضل التغريدات."""
     if STATE_FILE.exists():
-        return set(json.loads(STATE_FILE.read_text(encoding="utf-8")))
-    return set()
+        data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        # توافق مع الملف القديم إذا كان مجرد قائمة روابط
+        if isinstance(data, list):
+            return {"links": data, "topics": [], "tweets": []}
+        return {
+            "links": data.get("links", []),
+            "topics": data.get("topics", []),
+            "tweets": data.get("tweets", []),
+        }
+    return {"links": [], "topics": [], "tweets": []}
 
-def save_posted(links):
+
+def save_memory(memory):
+    """حفظ آخر 300 رابط، آخر 40 عنوان موضوع، وآخر 10 تغريدات ناجحة."""
+    clean_memory = {
+        "links": memory["links"][-300:],
+        "topics": memory["topics"][-40:],
+        "tweets": memory["tweets"][-10:],
+    }
     STATE_FILE.write_text(
-        json.dumps(sorted(links)[-300:], ensure_ascii=False, indent=2),
+        json.dumps(clean_memory, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
+
 
 def clean_html(raw_html):
     text = html.unescape(raw_html or "")
     text = re.sub(r"<[^>]+>", " ", text)
     return re.sub(r"\s+", " ", text).strip()
+
 
 def fetch_news():
     req = urllib.request.Request(RSS_URL, headers={"User-Agent": "Mozilla/5.0"})
@@ -60,7 +81,6 @@ def fetch_news():
         if pub_date_str:
             try:
                 pub_dt = parsedate_to_datetime(pub_date_str)
-                # تجاهل أي خبر مرّ على نشره أكثر من 24 ساعة
                 if (now - pub_dt).total_seconds() > 86400:
                     continue
             except Exception:
@@ -69,37 +89,55 @@ def fetch_news():
         if title and link:
             items.append((pub_dt, title, summary, link))
 
-    # ترتيب الأخبار من الأحدث إلى الأقدم
     items.sort(key=lambda x: x[0], reverse=True)
-    return [(title, summary, link) for _, title, summary, link in items]
+    return [{"title": t, "summary": s, "link": l} for _, t, s, l in items]
 
-def generate_x_post(title, summary):
+
+def select_and_generate_tweet(candidates, recent_topics, recent_tweets):
+    """ترقية الذكاء: اختيار أقوى خبر غير مكرر الموضوع وصياغة تغريدة بأسلوب متطور."""
+    examples_to_use = recent_tweets[-5:] if len(recent_tweets) >= 3 else DEFAULT_EXAMPLES
+    examples_block = "\n".join(f'{i+1}. "{ex}"' for i, ex in enumerate(examples_to_use))
+    topics_block = "\n".join(f"- {t}" for t in recent_topics[-25:]) or "لا يوجد مواضيع سابقة."
+
+    news_list_block = ""
+    for idx, item in enumerate(candidates):
+        news_list_block += f"[{idx}] العنوان: {item['title']}\nالملخص: {item['summary']}\n\n"
+
     prompt = f"""
-أنت كاتب محتوى محترف متخصص في أخبار الإمارات الإيجابية لمنصة إكس (X).
-إذا كان الخبر سلبياً (حادث، جريمة، وفاة، أزمة)، أرجع الكلمة SKIP فقط دون أي نص آخر.
-إذا كان إيجابياً، اعتمد على عنوان الخبر وملخصه المرفقين لصياغة تغريدة عربية جذابة وغنية بالمعلومة (أقل من 240 حرفاً) بدون روابط خارجية، وبنفس أسلوب الأمثلة المرفقة:
+أنت رئيس تحرير وكاتب محتوى محترف متخصص في أخبار الإمارات الإيجابية لمنصة إكس (X).
 
-أمثلة على الأسلوب المطلوب:
-1. "إنجاز إماراتي جديد يرسخ مكانة الدولة في صدارة الابتكار العالمي.. خطوة ملهمة نحو المستقبل. #الإمارات"
-2. "من أبوظبي إلى العالم، مشاريع الاستدامة تتحول إلى واقع ملموس يصنع الفارق للأجيال القادمة. #استدامة"
-3. "رؤية طموحة واستثمار مستمر في العقول الشابة؛ هكذا تصنع الإمارات نموذجها التنموي الفريد. #دبي"
-4. "تطور تقني متسارع يعزز جودة الحياة ويجعل من مدننا وجهة أولى للمبدعين ورواد الأعمال. #تقنية"
-5. "كل مبادرة جديدة هي رسالة أمل وعمل دؤوب نحو الريادة والتميز في شتى القطاعات. #إنجاز"
+المهمة:
+1. راجع قائمة الأخبار المرشحة أدناه.
+2. استبعد أي خبر سلبي (حوادث، جرائم، وفيات، أزمات).
+3. استبعد أي خبر يتحدث عن نفس الموضوع أو الحدث الموجود في قائمة "المواضيع المنشورة سابقاً" (حتى لو اختلفت صياغة العنوان أو الصحيفة).
+4. اختر الخبر الإيجابي الأكثر أهمية وتأثيراً وابتكاراً من القائمة.
+5. صُغ تغريدة عربية جذابة وغنية بالمعلومة (أقل من 240 حرفاً) بدون روابط خارجية، وبنفس روح الأمثلة المرفقة.
 
-عنوان الخبر: {title}
-ملخص الخبر: {summary}
+المواضيع المنشورة سابقاً (تجنب تكرارها):
+{topics_block}
+
+أمثلة للأسلوب المطلوب:
+{examples_block}
+
+قائمة الأخبار المرشحة:
+{news_list_block}
+
+أجب بصيغة JSON حصراً دون أي نص إضافي خارج القوسين، بالشكل التالي:
+{{
+  "selected_index": 0,
+  "tweet": "نص التغريدة هنا"
+}}
+إذا لم تجد أي خبر مناسب أو كانت جميعها مكررة أو سلبية، أرجع:
+{{
+  "selected_index": -1,
+  "tweet": ""
+}}
 """
     model_name = "models/gemini-3.5-flash-lite"
-    url = urllib.parse.urlunparse((
-        "https",
-        ".".join(["generativelanguage", "googleapis", "com"]),
-        f"/v1beta/{model_name}:generateContent",
-        "",
-        "",
-        ""
-    ))
+    url = f"https://googleapis.com{model_name}:generateContent"
     payload = json.dumps({
-        "contents": [{"parts": [{"text": prompt}]}]
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"responseMimeType": "application/json"},
     }).encode("utf-8")
 
     req = urllib.request.Request(
@@ -116,76 +154,112 @@ def generate_x_post(title, summary):
     except urllib.error.HTTPError as e:
         raise RuntimeError(f"تفاصيل خطأ Gemini API: {e.read().decode('utf-8')}")
 
-    text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
-    if text.upper() == "SKIP" or not text:
-        return None
-    return text
+    raw_text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+    raw_text = re.sub(r"^```json\s*|\s*```$", "", raw_text).strip()
+    return json.loads(raw_text)
 
-def send_to_buffer(text, channel_id):
-    mutation = """
-    mutation CreatePost($text: String!, $channelId: ChannelId!) {
-      createPost(input: {
-        text: $text
-        channelId: $channelId
-        schedulingType: automatic
-        mode: addToQueue
-      }) {
-        ... on PostActionSuccess {
-          post { id text status }
-        }
-        ... on MutationError {
-          message
-        }
-      }
-    }
-    """
-    body = json.dumps(
-        {
-            "query": mutation,
-            "variables": {"text": text, "channelId": channel_id},
-        }
-    ).encode("utf-8")
-    buffer_api = urllib.parse.urlunparse((
-        "https",
-        ".".join(["api", "buffer", "com"]),
-        "/graphql",
-        "",
-        "",
-        ""
-    ))
+
+def decode_google_news_url(google_url):
+    """فك تشفير رابط Google News للوصول لرابط الخبر الأصلي واستخراج صورته."""
+    try:
+        parsed = urllib.parse.urlparse(google_url)
+        parts = parsed.path.split("/")
+        if "articles" not in parts:
+            return google_url
+        token = parts[parts.index("articles") + 1]
+
+        req = urllib.request.Request(
+            f"https://google.com{token}",
+            headers={"User-Agent": "Mozilla/5.0"},
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            page_html = resp.read().decode("utf-8", errors="ignore")
+
+        ts_match = re.search(r'data-n-a-ts="(\d+)"', page_html)
+        sg_match = re.search(r'data-n-a-sg="([^"]+)"', page_html)
+        if not ts_match or not sg_match:
+            return google_url
+
+        ts, sg = ts_match.group(1), sg_match.group(1)
+        inner_req = json.dumps([
+            "garturlreq",
+            [["X", "X", ["X", "X"], None, None, 1, 1, "US:en", None, 1, None, None, None, None, None, 0, 1],
+             "X", "X", 1, [1, 1, 1], 1, 1, None, 0, 0, None, 0],
+            token, int(ts), sg
+        ])
+        outer_req = json.dumps([[["Fbv4je", inner_req, None, "generic"]]])
+        post_data = urllib.parse.urlencode({"f.req": outer_req}).encode("utf-8")
+
+        batch_req = urllib.request.Request(
+            "https://google.com",
+            data=post_data,
+            headers={
+                "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+                "User-Agent": "Mozilla/5.0",
+            },
+        )
+        with urllib.request.urlopen(batch_req, timeout=15) as resp:
+            batch_text = resp.read().decode("utf-8", errors="ignore")
+
+        url_match = re.search(r'https?://[^"\\]+', batch_text.split("garturlres")[1])
+        if url_match:
+            return url_match.group(0)
+    except Exception:
+        pass
+    return google_url
+
+
+def extract_article_image(google_news_link):
+    """استخراج رابط الصورة الرئيسية (og:image) من صفحة الخبر."""
+    try:
+        real_url = decode_google_news_url(google_news_link)
+        req = urllib.request.Request(
+            real_url,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                "Accept": "text/html,application/xhtml+xml",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            page_html = resp.read(300000).decode("utf-8", errors="ignore")
+
+        patterns = [
+            r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']',
+            r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']',
+            r'<meta[^>]+name=["\']twitter:image["\'][^>]+content=["\']([^"\']+)["\']',
+        ]
+        for pattern in patterns:
+            match = re.search(pattern, page_html, re.IGNORECASE)
+            if match:
+                img_url = html.unescape(match.group(1).strip())
+                if img_url.startswith("//"):
+                    img_url = "https:" + img_url
+                if img_url.startswith("http") and not any(
+                    bad in img_url.lower() for bad in ["logo", "default", "placeholder", "icon"]
+                ):
+                    return img_url
+    except Exception as e:
+        print(f"تعذر استخراج صورة الخبر: {e}")
+    return None
+
+
+def get_buffer_org_id():
+    """جلب معرف المنظمة في Buffer تلقائياً."""
+    query = "query { account { organizations { id } } }"
     req = urllib.request.Request(
-        buffer_api,
-        data=body,
+        "https://buffer.com",
+        data=json.dumps({"query": query}).encode("utf-8"),
         headers={
             "Content-Type": "application/json",
             "Authorization": f"Bearer {BUFFER_KEY}",
         },
     )
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    orgs = data.get("data", {}).get("account", {}).get("organizations", [])
+    return orgs[0]["id"] if orgs else None
+
+
+def upload_image_to_buffer(image_url):
+    """تنزيل الصورة ورفعها إلى خوادم Buffer للحصول على asset_id."""
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            result = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        raise RuntimeError(f"تفاصيل خطأ Buffer API: {e.read().decode('utf-8')}")
-
-    if "errors" in result:
-        raise RuntimeError(result["errors"])
-    payload = result["data"]["createPost"]
-    if "message" in payload:
-        raise RuntimeError(payload["message"])
-
-def main():
-    posted = load_posted()
-    for title, summary, link in fetch_news():
-        if link in posted:
-            continue
-        tweet = generate_x_post(title, summary)
-        posted.add(link)
-        save_posted(posted)
-        if not tweet:
-            continue
-        send_to_buffer(tweet[:275], BUFFER_X_ID)
-        print(f"تم إرسال تغريدة لخبر حديث بنجاح: {title}")
-        break
-
-if __name__ == "__main__":
-    main()
