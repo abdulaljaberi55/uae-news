@@ -310,3 +310,7 @@ def publish_to_x(text, memory, link="", topic=""):
         memory["links"].append(link)
     if topic:
         memory["topics"].append(topic)
+    memory["tweets"].append(final_x)
+
+
+def main():
