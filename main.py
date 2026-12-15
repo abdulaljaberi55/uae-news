@@ -13,7 +13,6 @@ from pathlib import Path
 GEMINI_KEY = os.environ["UAE_NEWS_AGEN"].strip()
 BUFFER_KEY = os.environ["BUFFER_API_KEY"].strip()
 BUFFER_X_ID = os.environ["BUFFER_X_CHANNEL_ID"].strip()
-BUFFER_THREADS_ID = os.environ.get("BUFFER_THREADS_CHANNEL_ID", "").strip()
 STATE_FILE = Path("posted.json")
 
 UAE_TZ = timezone(timedelta(hours=4))
@@ -181,7 +180,7 @@ def generate_combined_market_post(period_label, market_data, fed_news_list):
         fed_block = "\n".join(fed_items)
 
     prompt = f"""
-أنت محلل اقتصادي تكتب النشرة {period_label} لمتابعين في دولة الإمارات على منصة إكس (X) و Threads.
+أنت محلل اقتصادي تكتب النشرة {period_label} لمتابعين في دولة الإمارات على منصة إكس (X).
 
 المعطيات الدقيقة (التزم بالأرقام كما هي دون تغيير):
 - الفترة: النشرة {period_label}
@@ -215,14 +214,14 @@ def select_and_generate_news_post(candidates, recent_topics, recent_tweets):
         news_list_block += f"[{idx}] العنوان: {item['title']}\nالملخص: {item['summary']}\n\n"
 
     prompt = f"""
-أنت رئيس تحرير وكاتب محتوى محترف متخصص في أخبار الإمارات الإيجابية لمنصات التواصل (X و Threads).
+أنت رئيس تحرير وكاتب محتوى محترف متخصص في أخبار الإمارات الإيجابية لمنصة إكس (X).
 
 المهمة:
 1. راجع قائمة الأخبار المرشحة أدناه.
 2. استبعد أي خبر سلبي (حوادث، جرائم، وفيات، أزمات).
 3. استبعد أي خبر يتحدث عن نفس الموضوع الموجود في قائمة "المواضيع المنشورة سابقاً".
 4. اختر الخبر الإيجابي الأكثر أهمية وتأثيراً وابتكاراً من القائمة.
-5. صُغ منشوراً عربياً جذاباً وغنياً بالمعلومة (أقل من 240 حرفاً) بدون روابط خارجية.
+5. صُغ تغريدة عربية جذابة وغنية بالمعلومة (أقل من 240 حرفاً) بدون روابط خارجية.
 
 المواضيع المنشورة سابقاً:
 {topics_block}
@@ -236,7 +235,7 @@ def select_and_generate_news_post(candidates, recent_topics, recent_tweets):
 أجب بصيغة JSON حصراً:
 {{
   "selected_index": 0,
-  "tweet": "نص المنشور هنا"
+  "tweet": "نص التغريدة هنا"
 }}
 إذا لم تجد خبراً مناسباً، أرجع:
 {{
@@ -302,9 +301,12 @@ def send_to_buffer(text, channel_id):
         raise RuntimeError(payload["message"])
 
 
-def publish_everywhere(text, memory, link="", topic=""):
+def publish_to_x(text, memory, link="", topic=""):
     final_x = text[:275]
     send_to_buffer(final_x, BUFFER_X_ID)
     print("تم الإرسال إلى X بنجاح.")
 
-    if BUFFER_THREADS_ID:
+    if link:
+        memory["links"].append(link)
+    if topic:
+        memory["topics"].append(topic)
