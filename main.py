@@ -13,6 +13,7 @@ from pathlib import Path
 GEMINI_KEY = os.environ["UAE_NEWS_AGEN"].strip()
 BUFFER_KEY = os.environ["BUFFER_API_KEY"].strip()
 BUFFER_X_ID = os.environ["BUFFER_X_CHANNEL_ID"].strip()
+BUFFER_THREADS_ID = os.environ.get("BUFFER_THREADS_CHANNEL_ID", "").strip()
 STATE_FILE = Path("posted.json")
 UAE_TZ = timezone(timedelta(hours=4))
 
@@ -119,9 +120,9 @@ def ask_gemini(prompt):
         raise RuntimeError(f"Gemini Error: {e.read().decode('utf-8')}")
     return json.loads(re.sub(r"^```json\s*|\s*```$", "", txt).strip())
 
-def send_buffer(text):
+def send_buffer(text, channel_id, max_len=275):
     q = "mutation($t:String!,$c:ChannelId!){createPost(input:{text:$t,channelId:$c,schedulingType:automatic,mode:addToQueue}){... on PostActionSuccess{post{id}}... on MutationError{message}}}"
-    body = json.dumps({"query": q, "variables": {"t": text[:275], "c": BUFFER_X_ID}}).encode("utf-8")
+    body = json.dumps({"query": q, "variables": {"t": text[:max_len], "c": channel_id}}).encode("utf-8")
     url = urllib.parse.urlunparse(("https", ".".join(["api", "buffer", "com"]), "/graphql", "", "", ""))
     req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json", "Authorization": f"Bearer {BUFFER_KEY}"})
     try:
@@ -134,26 +135,37 @@ def send_buffer(text):
     if "message" in res["data"]["createPost"]:
         raise RuntimeError(res["data"]["createPost"]["message"])
 
+def publish_all(text):
+    send_buffer(text, BUFFER_X_ID, max_len=275)
+    print("تم الإرسال إلى X بنجاح.")
+    if BUFFER_THREADS_ID:
+        send_buffer(text, BUFFER_THREADS_ID, max_len=490)
+        print("تم الإرسال إلى Threads بنجاح.")
+
 def main():
     mem = load_mem()
     now_uae = datetime.now(UAE_TZ)
     today = now_uae.strftime("%Y-%m-%d")
-    is_am = now_uae.hour < 14
-    slot = f"{today}_{'AM' if is_am else 'PM'}"
-    label = "الصباحية" if is_am else "المسائية"
+    hr = now_uae.hour
 
-    if slot not in mem["market_slots"]:
+    slot, label = None, None
+    if 8 <= hr < 11:
+        slot, label = f"{today}_AM", "الصباحية"
+    elif 20 <= hr < 23:
+        slot, label = f"{today}_PM", "المسائية"
+
+    if slot and slot not in mem["market_slots"]:
         mkt = get_market()
         if mkt:
             fed = "\n".join(f"- {x['title']}" for x in fetch_rss(FED_RSS, 4)) or "لا جديد"
             p = f"اكتب تغريدة عربية جذابة ومختصرة (أقل من 250 حرفاً) بعنوان '📊 النشرة الاقتصادية {label} | الإمارات' تتضمن: الذهب عيار 21: {mkt['g21']} درهم، الذهب عيار 18: {mkt['g18']} درهم، خام برنت: {mkt['brent']} دولار. راجع أخبار الفيدرالي التالية وأضفها في سطر مختصر فقط إذا كان هناك قرار رسمي برفع أو خفض الفائدة وإلا تجاهلها: {fed}. أضف #الإمارات #الذهب. أجب بـ JSON فقط: {{\"post\":\"...\"}}"
             post = ask_gemini(p).get("post", "").strip()
             if post:
-                send_buffer(post)
+                publish_all(post)
                 mem["market_slots"].append(slot)
                 mem["tweets"].append(post[:275])
                 save_mem(mem)
-                print(f"تم نشر النشرة الاقتصادية {label} بنجاح!")
+                print(f"تم نشر النشرة الاقتصادية {label} بنجاح على المنصتين!")
                 return
 
     seen = set(mem["links"])
@@ -173,12 +185,12 @@ def main():
         return
 
     chosen = cands[idx]
-    send_buffer(tweet)
+    publish_all(tweet)
     mem["links"].append(chosen["link"])
     mem["topics"].append(chosen["title"])
     mem["tweets"].append(tweet[:275])
     save_mem(mem)
-    print(f"تم نشر الخبر بنجاح: {chosen['title']}")
+    print(f"تم نشر الخبر بنجاح على المنصتين: {chosen['title']}")
 
 if __name__ == "__main__":
     main()
