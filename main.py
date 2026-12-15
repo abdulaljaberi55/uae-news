@@ -16,8 +16,8 @@ BUFFER_X_ID = os.environ["BUFFER_X_CHANNEL_ID"].strip()
 BUFFER_THREADS_ID = os.environ.get("BUFFER_THREADS_CHANNEL_ID", "").strip()
 STATE_FILE = Path("posted.json")
 
-# توقيت الإمارات (GMT+4)
 UAE_TZ = timezone(timedelta(hours=4))
+
 
 def build_google_rss_url(query_text):
     encoded_q = urllib.parse.quote(query_text)
@@ -29,6 +29,7 @@ def build_google_rss_url(query_text):
         f"q={encoded_q}&hl=ar&gl=AE&ceid=AE:ar",
         ""
     ))
+
 
 UAE_RSS_URL = build_google_rss_url("(الإمارات إنجاز OR مبادرة OR تقنية OR اقتصاد) when:1d")
 FED_RSS_URL = build_google_rss_url("(الفيدرالي الأمريكي سعر الفائدة) when:1d")
@@ -89,7 +90,6 @@ def get_uae_market_snapshot():
         gold_ounce_usd = fetch_yahoo_price("GC=F")
         brent_usd = fetch_yahoo_price("BZ=F")
 
-        # الأونصة = 31.1035 جرام | الدولار = 3.6725 درهم إماراتي
         gram_24_aed = (gold_ounce_usd / 31.1035) * 3.6725
         gram_21_aed = gram_24_aed * (21 / 24)
         gram_18_aed = gram_24_aed * (18 / 24)
@@ -175,7 +175,6 @@ def ask_gemini(prompt):
 
 
 def generate_combined_market_post(period_label, market_data, fed_news_list):
-    """دمج أسعار الذهب والنفط مع خبر الفيدرالي (إن وجد) في تغريدة واحدة."""
     fed_block = "لا توجد أخبار جديدة مهمة للفيدرالي اليوم."
     if fed_news_list:
         fed_items = [f"- {item['title']}" for item in fed_news_list[:4]]
@@ -304,3 +303,8 @@ def send_to_buffer(text, channel_id):
 
 
 def publish_everywhere(text, memory, link="", topic=""):
+    final_x = text[:275]
+    send_to_buffer(final_x, BUFFER_X_ID)
+    print("تم الإرسال إلى X بنجاح.")
+
+    if BUFFER_THREADS_ID:
