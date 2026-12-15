@@ -2,6 +2,7 @@ import html
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -100,28 +101,39 @@ def fetch_rss(url, limit=12):
     return [{"title": t, "summary": s, "link": l} for _, t, s, l in items]
 
 def ask_gemini(prompt):
-    url = urllib.parse.urlunparse((
-        "https",
-        ".".join(["generativelanguage", "googleapis", "com"]),
-        "/v1beta/models/gemini-3.5-flash-lite:generateContent",
-        "",
-        "",
-        ""
-    ))
+    models = ["gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"]
     body = json.dumps({
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"responseMimeType": "application/json"},
     }).encode("utf-8")
-    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json", "x-goog-api-key": GEMINI_KEY})
-    try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            txt = json.loads(r.read().decode("utf-8"))["candidates"][0]["content"]["parts"][0]["text"].strip()
-    except urllib.error.HTTPError as e:
-        raise RuntimeError(f"Gemini Error: {e.read().decode('utf-8')}")
-    return json.loads(re.sub(r"^```json\s*|\s*```$", "", txt).strip())
 
-def send_buffer(text, channel_id, max_len=275):
-    q = "mutation($t:String!,$c:ChannelId!){createPost(input:{text:$t,channelId:$c,schedulingType:automatic,mode:addToQueue}){... on PostActionSuccess{post{id}}... on MutationError{message}}}"
+    last_err = ""
+    for model in models:
+        url = urllib.parse.urlunparse((
+            "https",
+            ".".join(["generativelanguage", "googleapis", "com"]),
+            f"/v1beta/models/{model}:generateContent",
+            "",
+            "",
+            ""
+        ))
+        req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json", "x-goog-api-key": GEMINI_KEY})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                txt = json.loads(r.read().decode("utf-8"))["candidates"][0]["content"]["parts"][0]["text"].strip()
+            return json.loads(re.sub(r"^```json\s*|\s*```$", "", txt).strip())
+        except urllib.error.HTTPError as e:
+            last_err = e.read().decode("utf-8")
+            print(f"تنبيه: النموذج {model} مزدحم ({e.code})، جاري التبديل...")
+            time.sleep(2)
+    raise RuntimeError(f"فشلت جميع النماذج: {last_err}")
+
+def send_buffer(text, channel_id, max_len=275, is_threads=False):
+    if is_threads:
+        q = "mutation($t:String!,$c:ChannelId!){createPost(input:{text:$t,channelId:$c,schedulingType:automatic,mode:addToQueue,metadata:{threads:{replyControl:EVERYONE}}}){... on PostActionSuccess{post{id}}... on MutationError{message}}}"
+    else:
+        q = "mutation($t:String!,$c:ChannelId!){createPost(input:{text:$t,channelId:$c,schedulingType:automatic,mode:addToQueue}){... on PostActionSuccess{post{id}}... on MutationError{message}}}"
+
     body = json.dumps({"query": q, "variables": {"t": text[:max_len], "c": channel_id}}).encode("utf-8")
     url = urllib.parse.urlunparse(("https", ".".join(["api", "buffer", "com"]), "/graphql", "", "", ""))
     req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json", "Authorization": f"Bearer {BUFFER_KEY}"})
@@ -146,25 +158,31 @@ def get_threads_channel_id():
     try:
         with urllib.request.urlopen(req, timeout=20) as r:
             data = json.loads(r.read().decode("utf-8"))
+        print("--- قنوات Buffer المربوطة ---")
+        found_id = None
         for org in data.get("data", {}).get("account", {}).get("organizations", []):
             for ch in org.get("channels", []):
-                if "thread" in (ch.get("service") or "").lower():
-                    return ch["id"]
+                svc, name, cid = ch.get("service", ""), ch.get("name", ""), ch.get("id", "")
+                print(f"القناة: {name} | النوع: {svc} | المعرف: {cid}")
+                if "thread" in svc.lower() or "thread" in name.lower():
+                    found_id = cid
+        print("-----------------------------")
+        if found_id:
+            return found_id
     except Exception as e:
-        print(f"تعذر البحث التلقائي عن قناة Threads: {e}")
+        print(f"تعذر البحث عن قناة Threads: {e}")
     return BUFFER_THREADS_ID
 
 def publish_all(text):
-    send_buffer(text, BUFFER_X_ID, max_len=275)
+    send_buffer(text, BUFFER_X_ID, max_len=275, is_threads=False)
     print("تم الإرسال إلى X بنجاح.")
-
     threads_id = get_threads_channel_id()
     if threads_id:
         try:
-            send_buffer(text, threads_id, max_len=490)
+            send_buffer(text, threads_id, max_len=490, is_threads=True)
             print("تم الإرسال إلى Threads بنجاح.")
         except Exception as e:
-            print(f"تنبيه: تعذر الإرسال إلى Threads ({e}) - سيستمر حفظ الذاكرة.")
+            print(f"تنبيه: فشل الإرسال إلى Threads: {e}")
 
 def main():
     mem = load_mem()
@@ -189,7 +207,7 @@ def main():
                 mem["market_slots"].append(slot)
                 mem["tweets"].append(post[:275])
                 save_mem(mem)
-                print(f"تم نشر النشرة الاقتصادية {label} بنجاح على المنصتين!")
+                print(f"تم نشر النشرة الاقتصادية {label} بنجاح!")
                 return
 
     seen = set(mem["links"])
@@ -204,17 +222,3 @@ def main():
     p = f"اختر أهم خبر إماراتي إيجابي غير مكرر من القائمة (تجنب الحوادث والأزمات والمواضيع السابقة: {top_txt}) وصغ تغريدة جذابة أقل من 240 حرفاً بدون روابط بأسلوب: {ex_txt}.\nالأخبار:\n{news_txt}\nأجب بـ JSON فقط: {{\"idx\":0,\"tweet\":\"...\"}} أو idx:-1 إذا لم يناسب."
     res = ask_gemini(p)
     idx, tweet = res.get("idx", -1), res.get("tweet", "").strip()
-    if idx < 0 or idx >= len(cands) or not tweet:
-        print("لم يتم العثور على خبر مناسب في هذه الدورة.")
-        return
-
-    chosen = cands[idx]
-    publish_all(tweet)
-    mem["links"].append(chosen["link"])
-    mem["topics"].append(chosen["title"])
-    mem["tweets"].append(tweet[:275])
-    save_mem(mem)
-    print(f"تم نشر الخبر بنجاح على المنصتين: {chosen['title']}")
-
-if __name__ == "__main__":
-    main()
