@@ -17,7 +17,14 @@ STATE_FILE = Path("posted.json")
 UAE_TZ = timezone(timedelta(hours=4))
 
 def rss_url(q):
-    return f"https://google.com{urllib.parse.quote(q)}&hl=ar&gl=AE&ceid=AE:ar"
+    return urllib.parse.urlunparse((
+        "https",
+        ".".join(["news", "google", "com"]),
+        "/rss/search",
+        "",
+        f"q={urllib.parse.quote(q)}&hl=ar&gl=AE&ceid=AE:ar",
+        ""
+    ))
 
 UAE_RSS = rss_url("(الإمارات إنجاز OR مبادرة OR تقنية OR اقتصاد) when:1d")
 FED_RSS = rss_url("(الفيدرالي الأمريكي سعر الفائدة) when:1d")
@@ -46,7 +53,14 @@ def save_mem(m):
     STATE_FILE.write_text(json.dumps(clean, ensure_ascii=False, indent=2), encoding="utf-8")
 
 def get_price(symbol):
-    url = f"https://yahoo.com{symbol}?interval=1d&range=1d"
+    url = urllib.parse.urlunparse((
+        "https",
+        ".".join(["query1", "finance", "yahoo", "com"]),
+        f"/v8/finance/chart/{symbol}",
+        "",
+        "interval=1d&range=1d",
+        ""
+    ))
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(req, timeout=15) as r:
         return float(json.loads(r.read().decode("utf-8"))["chart"]["result"][0]["meta"]["regularMarketPrice"])
@@ -85,7 +99,14 @@ def fetch_rss(url, limit=12):
     return [{"title": t, "summary": s, "link": l} for _, t, s, l in items]
 
 def ask_gemini(prompt):
-    url = "https://googleapis.com"
+    url = urllib.parse.urlunparse((
+        "https",
+        ".".join(["generativelanguage", "googleapis", "com"]),
+        "/v1beta/models/gemini-3.5-flash-lite:generateContent",
+        "",
+        "",
+        ""
+    ))
     body = json.dumps({
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"responseMimeType": "application/json"},
@@ -101,7 +122,8 @@ def ask_gemini(prompt):
 def send_buffer(text):
     q = "mutation($t:String!,$c:ChannelId!){createPost(input:{text:$t,channelId:$c,schedulingType:automatic,mode:addToQueue}){... on PostActionSuccess{post{id}}... on MutationError{message}}}"
     body = json.dumps({"query": q, "variables": {"t": text[:275], "c": BUFFER_X_ID}}).encode("utf-8")
-    req = urllib.request.Request("https://buffer.com", data=body, headers={"Content-Type": "application/json", "Authorization": f"Bearer {BUFFER_KEY}"})
+    url = urllib.parse.urlunparse(("https", ".".join(["api", "buffer", "com"]), "/graphql", "", "", ""))
+    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json", "Authorization": f"Bearer {BUFFER_KEY}"})
     try:
         with urllib.request.urlopen(req, timeout=30) as r:
             res = json.loads(r.read().decode("utf-8"))
