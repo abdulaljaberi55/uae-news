@@ -135,12 +135,36 @@ def send_buffer(text, channel_id, max_len=275):
     if "message" in res["data"]["createPost"]:
         raise RuntimeError(res["data"]["createPost"]["message"])
 
+def get_threads_channel_id():
+    q = "query { account { organizations { channels { id service name } } } }"
+    url = urllib.parse.urlunparse(("https", ".".join(["api", "buffer", "com"]), "/graphql", "", "", ""))
+    req = urllib.request.Request(
+        url,
+        data=json.dumps({"query": q}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {BUFFER_KEY}"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        for org in data.get("data", {}).get("account", {}).get("organizations", []):
+            for ch in org.get("channels", []):
+                if "thread" in (ch.get("service") or "").lower():
+                    return ch["id"]
+    except Exception as e:
+        print(f"تعذر البحث التلقائي عن قناة Threads: {e}")
+    return BUFFER_THREADS_ID
+
 def publish_all(text):
     send_buffer(text, BUFFER_X_ID, max_len=275)
     print("تم الإرسال إلى X بنجاح.")
-    if BUFFER_THREADS_ID:
-        send_buffer(text, BUFFER_THREADS_ID, max_len=490)
-        print("تم الإرسال إلى Threads بنجاح.")
+
+    threads_id = get_threads_channel_id()
+    if threads_id:
+        try:
+            send_buffer(text, threads_id, max_len=490)
+            print("تم الإرسال إلى Threads بنجاح.")
+        except Exception as e:
+            print(f"تنبيه: تعذر الإرسال إلى Threads ({e}) - سيستمر حفظ الذاكرة.")
 
 def main():
     mem = load_mem()
