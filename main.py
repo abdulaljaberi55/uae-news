@@ -80,9 +80,8 @@ def ask_gemini(prompt):
             time.sleep(2)
     raise RuntimeError("فشلت جميع نماذج Gemini")
 
-def send_buffer(text, cid, max_len=275, is_threads=False):
-    meta = ",metadata:{threads:{replyControl:EVERYONE}}" if is_threads else ""
-    q = f"mutation($t:String!,$c:ChannelId!){{createPost(input:{{text:$t,channelId:$c,schedulingType:automatic,mode:addToQueue{meta}}}){{... on PostActionSuccess{{post{{id}}}}... on MutationError{{message}}}}}}"
+def send_buffer(text, cid, max_len=275):
+    q = "mutation($t:String!,$c:ChannelId!){createPost(input:{text:$t,channelId:$c,schedulingType:automatic,mode:addToQueue}){... on PostActionSuccess{post{id}}... on MutationError{message}}}"
     u = urllib.parse.urlunparse(("https", ".".join(["api", "buffer", "com"]), "/graphql", "", "", ""))
     req = urllib.request.Request(u, data=json.dumps({"query": q, "variables": {"t": text[:max_len], "c": cid}}).encode("utf-8"), headers={"Content-Type": "application/json", "Authorization": f"Bearer {BUFFER_KEY}"})
     with urllib.request.urlopen(req, timeout=30) as r:
@@ -93,23 +92,11 @@ def send_buffer(text, cid, max_len=275, is_threads=False):
         raise RuntimeError(res["data"]["createPost"]["message"])
 
 def publish_all(text):
-    send_buffer(text, BUFFER_X_ID, 275, False)
+    send_buffer(text, BUFFER_X_ID, 275)
     print("تم الإرسال إلى X بنجاح.")
-    u = urllib.parse.urlunparse(("https", ".".join(["api", "buffer", "com"]), "/graphql", "", "", ""))
-    req = urllib.request.Request(u, data=json.dumps({"query": "query{account{organizations{channels{id service name}}}}"}).encode("utf-8"), headers={"Content-Type": "application/json", "Authorization": f"Bearer {BUFFER_KEY}"})
-    tid = BUFFER_THREADS_ID
-    try:
-        with urllib.request.urlopen(req, timeout=20) as r:
-            for org in json.loads(r.read().decode("utf-8")).get("data", {}).get("account", {}).get("organizations", []):
-                for ch in org.get("channels", []):
-                    print(f"قناة Buffer: {ch.get('name')} | {ch.get('service')} | {ch.get('id')}")
-                    if "thread" in (ch.get("service") or "").lower():
-                        tid = ch["id"]
-    except Exception as e:
-        print(f"تنبيه جلب القنوات: {e}")
-    if tid:
+    if BUFFER_THREADS_ID:
         try:
-            send_buffer(text, tid, 490, True)
+            send_buffer(text, BUFFER_THREADS_ID, 490)
             print("تم الإرسال إلى Threads بنجاح.")
         except Exception as e:
             print(f"فشل الإرسال إلى Threads: {e}")
@@ -124,7 +111,7 @@ def main():
         mkt = get_market()
         if mkt:
             fed = "\n".join(f"- {x['title']}" for x in fetch_rss(FED_RSS, 4)) or "لا جديد"
-            p = f"اكتب تغريدة عربية جذابة ومختصرة (أقل من 250 حرفاً) بعنوان '📊 النشرة الاقتصادية {label} | الإمارات' تتضمن: الذهب عيار 21: {mkt['g21']} درهم، الذهب عيار 18: {mkt['g18']} درهم، خام برنت: {mkt['brent']} دولار. راجع أخبار الفيدرالي التالية وأضفها في سطر مختصر فقط إذا كان هناك قرار رسمي برفع أو خفض الفائدة وإلا تجاهلها: {fed}. أضف #الإمارات #الذهب. أجب بـ JSON فقط: {{\"post\":\"...\"}}"
+            p = f"اكتب تغريدة عربية جذابة ومختصرة (أقل من 250 حرفاً) بعنوان '📊 النشرة الاقتصادية {label} | الإمارات' تتضمن: الذهب عيار 21: {mkt['g21']} درهم، الذهب عيار 18: {mkt['g18']} درهم، خام برنت: {mkt['brent']} دولار. راجع أخبار الفيدرالي وأضفها في سطر مختصر فقط إذا كان هناك قرار رسمي برفع أو خفض الفائدة وإلا تجاهلها: {fed}. أضف #الإمارات #الذهب. أجب بـ JSON فقط: {{\"post\":\"...\"}}"
             post = ask_gemini(p).get("post", "").strip()
             if post:
                 publish_all(post)
