@@ -14,303 +14,149 @@ GEMINI_KEY = os.environ["UAE_NEWS_AGEN"].strip()
 BUFFER_KEY = os.environ["BUFFER_API_KEY"].strip()
 BUFFER_X_ID = os.environ["BUFFER_X_CHANNEL_ID"].strip()
 STATE_FILE = Path("posted.json")
-
 UAE_TZ = timezone(timedelta(hours=4))
 
+def rss_url(q):
+    return f"https://google.com{urllib.parse.quote(q)}&hl=ar&gl=AE&ceid=AE:ar"
 
-def build_google_rss_url(query_text):
-    encoded_q = urllib.parse.quote(query_text)
-    return urllib.parse.urlunparse((
-        "https",
-        ".".join(["news", "google", "com"]),
-        "/rss/search",
-        "",
-        f"q={encoded_q}&hl=ar&gl=AE&ceid=AE:ar",
-        ""
-    ))
+UAE_RSS = rss_url("(الإمارات إنجاز OR مبادرة OR تقنية OR اقتصاد) when:1d")
+FED_RSS = rss_url("(الفيدرالي الأمريكي سعر الفائدة) when:1d")
 
-
-UAE_RSS_URL = build_google_rss_url("(الإمارات إنجاز OR مبادرة OR تقنية OR اقتصاد) when:1d")
-FED_RSS_URL = build_google_rss_url("(الفيدرالي الأمريكي سعر الفائدة) when:1d")
-
-DEFAULT_EXAMPLES = [
+EXAMPLES = [
     "إنجاز إماراتي جديد يرسخ مكانة الدولة في صدارة الابتكار العالمي.. خطوة ملهمة نحو المستقبل. #الإمارات",
     "من أبوظبي إلى العالم، مشاريع الاستدامة تتحول إلى واقع ملموس يصنع الفارق للأجيال القادمة. #استدامة",
     "رؤية طموحة واستثمار مستمر في العقول الشابة؛ هكذا تصنع الإمارات نموذجها التنموي الفريد. #دبي",
-    "تطور تقني متسارع يعزز جودة الحياة ويجعل من مدننا وجهة أولى للمبدعين ورواد الأعمال. #تقنية",
 ]
 
-
-def load_memory():
+def load_mem():
     if STATE_FILE.exists():
-        data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-        if isinstance(data, list):
-            return {"links": data, "topics": [], "tweets": [], "market_slots": []}
-        return {
-            "links": data.get("links", []),
-            "topics": data.get("topics", []),
-            "tweets": data.get("tweets", []),
-            "market_slots": data.get("market_slots", []),
-        }
+        d = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        if isinstance(d, list):
+            return {"links": d, "topics": [], "tweets": [], "market_slots": []}
+        return {k: d.get(k, []) for k in ("links", "topics", "tweets", "market_slots")}
     return {"links": [], "topics": [], "tweets": [], "market_slots": []}
 
-
-def save_memory(memory):
-    clean_memory = {
-        "links": memory["links"][-300:],
-        "topics": memory["topics"][-40:],
-        "tweets": memory["tweets"][-10:],
-        "market_slots": memory.get("market_slots", [])[-14:],
+def save_mem(m):
+    clean = {
+        "links": m["links"][-300:],
+        "topics": m["topics"][-40:],
+        "tweets": m["tweets"][-10:],
+        "market_slots": m["market_slots"][-14:],
     }
-    STATE_FILE.write_text(
-        json.dumps(clean_memory, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    STATE_FILE.write_text(json.dumps(clean, ensure_ascii=False, indent=2), encoding="utf-8")
 
-
-def fetch_yahoo_price(symbol):
-    url = urllib.parse.urlunparse((
-        "https",
-        ".".join(["query1", "finance", "yahoo", "com"]),
-        f"/v8/finance/chart/{symbol}",
-        "",
-        "interval=1d&range=1d",
-        ""
-    ))
+def get_price(symbol):
+    url = f"https://yahoo.com{symbol}?interval=1d&range=1d"
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    meta = data["chart"]["result"][0]["meta"]
-    return float(meta["regularMarketPrice"])
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return float(json.loads(r.read().decode("utf-8"))["chart"]["result"][0]["meta"]["regularMarketPrice"])
 
-
-def get_uae_market_snapshot():
+def get_market():
     try:
-        gold_ounce_usd = fetch_yahoo_price("GC=F")
-        brent_usd = fetch_yahoo_price("BZ=F")
-
-        gram_24_aed = (gold_ounce_usd / 31.1035) * 3.6725
-        gram_21_aed = gram_24_aed * (21 / 24)
-        gram_18_aed = gram_24_aed * (18 / 24)
-
-        return {
-            "gold_21": round(gram_21_aed, 2),
-            "gold_18": round(gram_18_aed, 2),
-            "brent": round(brent_usd, 2),
-        }
+        gold_oz = get_price("GC=F")
+        brent = get_price("BZ=F")
+        g24 = (gold_oz / 31.1035) * 3.6725
+        return {"g21": round(g24 * 21 / 24, 2), "g18": round(g24 * 18 / 24, 2), "brent": round(brent, 2)}
     except Exception as e:
-        print(f"تعذر جلب أسعار السوق: {e}")
+        print(f"خطأ أسعار السوق: {e}")
         return None
 
-
-def clean_html(raw_html):
-    text = html.unescape(raw_html or "")
-    text = re.sub(r"<[^>]+>", " ", text)
-    return re.sub(r"\s+", " ", text).strip()
-
-
-def fetch_rss(rss_url, limit=10):
-    req = urllib.request.Request(rss_url, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        root = ET.fromstring(resp.read())
-
-    items = []
-    now = datetime.now(timezone.utc)
-
+def fetch_rss(url, limit=12):
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        root = ET.fromstring(r.read())
+    items, now = [], datetime.now(timezone.utc)
     for item in root.findall("./channel/item")[:limit]:
         title = (item.findtext("title") or "").strip()
         link = (item.findtext("link") or "").strip()
-        summary = clean_html(item.findtext("description") or "")
-        pub_date_str = (item.findtext("pubDate") or "").strip()
-
-        pub_dt = datetime.min.replace(tzinfo=timezone.utc)
-        if pub_date_str:
+        desc = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html.unescape(item.findtext("description") or ""))).strip()
+        pub = (item.findtext("pubDate") or "").strip()
+        dt = datetime.min.replace(tzinfo=timezone.utc)
+        if pub:
             try:
-                pub_dt = parsedate_to_datetime(pub_date_str)
-                if (now - pub_dt).total_seconds() > 86400:
+                dt = parsedate_to_datetime(pub)
+                if (now - dt).total_seconds() > 86400:
                     continue
             except Exception:
                 pass
-
         if title and link:
-            items.append((pub_dt, title, summary, link))
-
+            items.append((dt, title, desc, link))
     items.sort(key=lambda x: x[0], reverse=True)
     return [{"title": t, "summary": s, "link": l} for _, t, s, l in items]
 
-
 def ask_gemini(prompt):
-    model_name = "models/gemini-3.5-flash-lite"
-    url = urllib.parse.urlunparse((
-        "https",
-        ".".join(["generativelanguage", "googleapis", "com"]),
-        f"/v1beta/{model_name}:generateContent",
-        "",
-        "",
-        ""
-    ))
-    payload = json.dumps({
+    url = "https://googleapis.com"
+    body = json.dumps({
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"responseMimeType": "application/json"},
     }).encode("utf-8")
-
-    req = urllib.request.Request(
-        url,
-        data=payload,
-        headers={
-            "Content-Type": "application/json",
-            "x-goog-api-key": GEMINI_KEY,
-        },
-    )
+    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json", "x-goog-api-key": GEMINI_KEY})
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+        with urllib.request.urlopen(req, timeout=30) as r:
+            txt = json.loads(r.read().decode("utf-8"))["candidates"][0]["content"]["parts"][0]["text"].strip()
     except urllib.error.HTTPError as e:
-        raise RuntimeError(f"تفاصيل خطأ Gemini API: {e.read().decode('utf-8')}")
+        raise RuntimeError(f"Gemini Error: {e.read().decode('utf-8')}")
+    return json.loads(re.sub(r"^```json\s*|\s*```$", "", txt).strip())
 
-    raw_text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
-    raw_text = re.sub(r"^```json\s*|\s*```$", "", raw_text).strip()
-    return json.loads(raw_text)
-
-
-def generate_combined_market_post(period_label, market_data, fed_news_list):
-    fed_block = "لا توجد أخبار جديدة مهمة للفيدرالي اليوم."
-    if fed_news_list:
-        fed_items = [f"- {item['title']}" for item in fed_news_list[:4]]
-        fed_block = "\n".join(fed_items)
-
-    prompt = f"""
-أنت محلل اقتصادي تكتب النشرة {period_label} لمتابعين في دولة الإمارات على منصة إكس (X).
-
-المعطيات الدقيقة (التزم بالأرقام كما هي دون تغيير):
-- الفترة: النشرة {period_label}
-- سعر جرام الذهب عيار 21 في الإمارات: {market_data['gold_21']} درهم
-- سعر جرام الذهب عيار 18 في الإمارات: {market_data['gold_18']} درهم
-- سعر خام برنت: {market_data['brent']} دولار
-
-عناوين أخبار الفيدرالي الأمريكي المتاحة اليوم:
-{fed_block}
-
-المطلوب:
-1. اكتب تغريدة واحدة مرتبة وجذابة (أقل من 255 حرفاً) تبدأ بعنوان قصير مثل: "📊 النشرة الاقتصادية {period_label} | الإمارات".
-2. اعرض أسعار الذهب (عيار 21 و 18 بالدرهم) وسعر خام برنت بوضوح في نقاط سريعة.
-3. راجع عناوين الفيدرالي الأمريكي: إذا كان هناك خبر فعلي عن قرار رفع أو خفض الفائدة أو تصريح رسمي مؤثر، أضفه في سطر مختصر جداً في نهاية التغريدة. أما إذا كانت مجرد تحليلات مكررة أو لا يوجد خبر مهم، فتجاهل الفيدرالي تماماً ولا تذكره.
-4. أضف وسمين مناسبين مثل #الإمارات #الذهب.
-
-أجب بصيغة JSON حصراً:
-{{"post": "نص التغريدة هنا"}}
-"""
-    res = ask_gemini(prompt)
-    return (res.get("post") or "").strip()
-
-
-def select_and_generate_news_post(candidates, recent_topics, recent_tweets):
-    examples_to_use = recent_tweets[-5:] if len(recent_tweets) >= 3 else DEFAULT_EXAMPLES
-    examples_block = "\n".join(f'{i+1}. "{ex}"' for i, ex in enumerate(examples_to_use))
-    topics_block = "\n".join(f"- {t}" for t in recent_topics[-25:]) or "لا يوجد مواضيع سابقة."
-
-    news_list_block = ""
-    for idx, item in enumerate(candidates):
-        news_list_block += f"[{idx}] العنوان: {item['title']}\nالملخص: {item['summary']}\n\n"
-
-    prompt = f"""
-أنت رئيس تحرير وكاتب محتوى محترف متخصص في أخبار الإمارات الإيجابية لمنصة إكس (X).
-
-المهمة:
-1. راجع قائمة الأخبار المرشحة أدناه.
-2. استبعد أي خبر سلبي (حوادث، جرائم، وفيات، أزمات).
-3. استبعد أي خبر يتحدث عن نفس الموضوع الموجود في قائمة "المواضيع المنشورة سابقاً".
-4. اختر الخبر الإيجابي الأكثر أهمية وتأثيراً وابتكاراً من القائمة.
-5. صُغ تغريدة عربية جذابة وغنية بالمعلومة (أقل من 240 حرفاً) بدون روابط خارجية.
-
-المواضيع المنشورة سابقاً:
-{topics_block}
-
-أمثلة للأسلوب:
-{examples_block}
-
-قائمة الأخبار المرشحة:
-{news_list_block}
-
-أجب بصيغة JSON حصراً:
-{{
-  "selected_index": 0,
-  "tweet": "نص التغريدة هنا"
-}}
-إذا لم تجد خبراً مناسباً، أرجع:
-{{
-  "selected_index": -1,
-  "tweet": ""
-}}
-"""
-    return ask_gemini(prompt)
-
-
-def get_buffer_graphql_url():
-    return urllib.parse.urlunparse((
-        "https",
-        ".".join(["api", "buffer", "com"]),
-        "/graphql",
-        "",
-        "",
-        ""
-    ))
-
-
-def send_to_buffer(text, channel_id):
-    mutation = """
-    mutation CreatePost($text: String!, $channelId: ChannelId!) {
-      createPost(input: {
-        text: $text
-        channelId: $channelId
-        schedulingType: automatic
-        mode: addToQueue
-      }) {
-        ... on PostActionSuccess {
-          post { id text status }
-        }
-        ... on MutationError {
-          message
-        }
-      }
-    }
-    """
-    body = json.dumps({
-        "query": mutation,
-        "variables": {"text": text, "channelId": channel_id},
-    }).encode("utf-8")
-
-    req = urllib.request.Request(
-        get_buffer_graphql_url(),
-        data=body,
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {BUFFER_KEY}",
-        },
-    )
+def send_buffer(text):
+    q = "mutation($t:String!,$c:ChannelId!){createPost(input:{text:$t,channelId:$c,schedulingType:automatic,mode:addToQueue}){... on PostActionSuccess{post{id}}... on MutationError{message}}}"
+    body = json.dumps({"query": q, "variables": {"t": text[:275], "c": BUFFER_X_ID}}).encode("utf-8")
+    req = urllib.request.Request("https://buffer.com", data=body, headers={"Content-Type": "application/json", "Authorization": f"Bearer {BUFFER_KEY}"})
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            result = json.loads(resp.read().decode("utf-8"))
+        with urllib.request.urlopen(req, timeout=30) as r:
+            res = json.loads(r.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
-        raise RuntimeError(f"تفاصيل خطأ Buffer API: {e.read().decode('utf-8')}")
-
-    if "errors" in result:
-        raise RuntimeError(result["errors"])
-    payload = result["data"]["createPost"]
-    if "message" in payload:
-        raise RuntimeError(payload["message"])
-
-
-def publish_to_x(text, memory, link="", topic=""):
-    final_x = text[:275]
-    send_to_buffer(final_x, BUFFER_X_ID)
-    print("تم الإرسال إلى X بنجاح.")
-
-    if link:
-        memory["links"].append(link)
-    if topic:
-        memory["topics"].append(topic)
-    memory["tweets"].append(final_x)
-
+        raise RuntimeError(f"Buffer Error: {e.read().decode('utf-8')}")
+    if "errors" in res:
+        raise RuntimeError(res["errors"])
+    if "message" in res["data"]["createPost"]:
+        raise RuntimeError(res["data"]["createPost"]["message"])
 
 def main():
+    mem = load_mem()
+    now_uae = datetime.now(UAE_TZ)
+    today = now_uae.strftime("%Y-%m-%d")
+    is_am = now_uae.hour < 14
+    slot = f"{today}_{'AM' if is_am else 'PM'}"
+    label = "الصباحية" if is_am else "المسائية"
+
+    if slot not in mem["market_slots"]:
+        mkt = get_market()
+        if mkt:
+            fed = "\n".join(f"- {x['title']}" for x in fetch_rss(FED_RSS, 4)) or "لا جديد"
+            p = f"اكتب تغريدة عربية جذابة ومختصرة (أقل من 250 حرفاً) بعنوان '📊 النشرة الاقتصادية {label} | الإمارات' تتضمن: الذهب عيار 21: {mkt['g21']} درهم، الذهب عيار 18: {mkt['g18']} درهم، خام برنت: {mkt['brent']} دولار. راجع أخبار الفيدرالي التالية وأضفها في سطر مختصر فقط إذا كان هناك قرار رسمي برفع أو خفض الفائدة وإلا تجاهلها: {fed}. أضف #الإمارات #الذهب. أجب بـ JSON فقط: {{\"post\":\"...\"}}"
+            post = ask_gemini(p).get("post", "").strip()
+            if post:
+                send_buffer(post)
+                mem["market_slots"].append(slot)
+                mem["tweets"].append(post[:275])
+                save_mem(mem)
+                print(f"تم نشر النشرة الاقتصادية {label} بنجاح!")
+                return
+
+    seen = set(mem["links"])
+    cands = [x for x in fetch_rss(UAE_RSS, 15) if x["link"] not in seen]
+    if not cands:
+        print("لا توجد أخبار جديدة.")
+        return
+
+    ex_txt = "\n".join(mem["tweets"][-5:] if len(mem["tweets"]) >= 3 else EXAMPLES)
+    top_txt = "\n".join(mem["topics"][-25:]) or "لا يوجد"
+    news_txt = "\n".join(f"[{i}] {x['title']} | {x['summary']}" for i, x in enumerate(cands))
+    p = f"اختر أهم خبر إماراتي إيجابي غير مكرر من القائمة (تجنب الحوادث والأزمات والمواضيع السابقة: {top_txt}) وصغ تغريدة جذابة أقل من 240 حرفاً بدون روابط بأسلوب: {ex_txt}.\nالأخبار:\n{news_txt}\nأجب بـ JSON فقط: {{\"idx\":0,\"tweet\":\"...\"}} أو idx:-1 إذا لم يناسب."
+    res = ask_gemini(p)
+    idx, tweet = res.get("idx", -1), res.get("tweet", "").strip()
+    if idx < 0 or idx >= len(cands) or not tweet:
+        print("لم يتم العثور على خبر مناسب في هذه الدورة.")
+        return
+
+    chosen = cands[idx]
+    send_buffer(tweet)
+    mem["links"].append(chosen["link"])
+    mem["topics"].append(chosen["title"])
+    mem["tweets"].append(tweet[:275])
+    save_mem(mem)
+    print(f"تم نشر الخبر بنجاح: {chosen['title']}")
+
+if __name__ == "__main__":
+    main()
